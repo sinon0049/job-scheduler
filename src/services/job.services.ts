@@ -4,6 +4,7 @@ import crypto from 'crypto'
 import { context } from "../lib/loggerContext.js";
 import { sleep } from "../lib/sleep.js";
 import type { CreateJobInput, ProcessingJob } from "../types/job.js";
+import { Heartbeat } from "./heartbeat.js";
 
 
 export class JobServices {
@@ -17,12 +18,12 @@ export class JobServices {
         })
     }
 
-    scanexpiredJob = async() => {
+    scanExpiredJob = async() => {
         return await context.run({ action: 'SCAN' }, async() => {
             return await this.db.$transaction(async (tx) => {
                 // claim pending job and prevent multiple instances from claiming same job
                 const expiredJob = await tx.$queryRaw<ProcessingJob[]>`
-                    SELECT "id", "status", "retry_count" FROM "Job" 
+                    SELECT "id", "status", "retry_count", "version" FROM "Job" 
                     WHERE "run_at" < NOW()
                     AND "retry_count" < 3
                     AND "status" = 'PENDING'
@@ -45,12 +46,16 @@ export class JobServices {
                         id: job.id
                     },
                     data: {
-                        status: Status.PROCESSING
+                        status: Status.PROCESSING,
+                        version: job.version + 1
                     }
                 })
 
                 console.log(`[CLAIM][${process.env.INSTANCE_NAME}] count=${expiredJob.length} status=PENDING->PROCESSING`)
-                return job
+                return {
+                    ...job,
+                    version: job.version + 1
+                }
             })
         })
     }
@@ -107,14 +112,31 @@ export class JobServices {
     }
 
     processJob = async(job: ProcessingJob) => {
+        const heartbeat = new Heartbeat(job, this.db)
+
         try {
+            await heartbeat.start()
+
+            // check heartbeat before and after execution
+            if(heartbeat.isLost) {
+                console.log(`JobId ${job.id} lease lost.`)
+                return
+            }
             const isCompleted = await this.executeJob()
+            if(heartbeat.isLost) {
+                console.log(`JobId ${job.id} lease lost.`)
+                return
+            }
+
             const currentRetryCount = job.retry_count
+
             await context.run({ action: 'PROC' }, async() => {
                 return await this.db.$transaction(async(tx) => {
                     const newObj = await tx.job.update({
                         where: {
-                            id: job.id
+                            id: job.id,
+                            version: job.version,
+                            status: Status.PROCESSING
                         },
                         data: {
                             retry_count: {
@@ -145,13 +167,15 @@ export class JobServices {
             })
         } catch (error) {
             console.log(`JobId ${job.id} failed, error: ${error}`)
+        } finally {
+            heartbeat.stop()
         }
     }
 
     handleExpiredJob = async() => {
         while(true) {
             try {
-                const expiredJob = await this.scanexpiredJob()
+                const expiredJob = await this.scanExpiredJob()
 
                 // scan per 1 second if having pending jobs, 5 seconds else
                 if(expiredJob !== null) {
