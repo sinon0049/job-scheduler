@@ -19,42 +19,40 @@ export class JobServices {
         })
     }
 
-    scanExpiredJobs = async() => {
+    scanexpiredJob = async() => {
         return await context.run({ action: 'SCAN' }, async() => {
             return await this.db.$transaction(async (tx) => {
                 // claim pending job and prevent multiple instances from claiming same job
-                const expiredJobs = await tx.$queryRaw<ProcessingJob[]>`
+                const expiredJob = await tx.$queryRaw<ProcessingJob[]>`
                     SELECT "id", "status", "retry_count" FROM "Job" 
                     WHERE "run_at" < NOW()
                     AND "retry_count" < 3
                     AND "status" = 'PENDING'
-                    LIMIT 20
+                    LIMIT 1
                     FOR UPDATE SKIP LOCKED
                 `
 
-                console.log(`[SCAN][${process.env.INSTANCE_NAME}] found=${expiredJobs.length} ${process.env.LOG_LEVEL === 'debug' ? `id=[${expiredJobs.map((j) => j.id).join(', ')}]` : ''}`)
-                if(!expiredJobs.length) return []
+                console.log(`[SCAN][${process.env.INSTANCE_NAME}] found=${expiredJob.length} ${(process.env.LOG_LEVEL === 'debug' && expiredJob.length) ? `id=${expiredJob[0]?.id}` : ''}`)
+                if(!expiredJob[0]) return null
                 
-
                 const store = context.getStore()
+                const job = expiredJob[0]
                 if(store) {
                     store.action = 'CLAIM'
                 }
 
                 // change the claimed jobs to PROCESSING
-                await tx.job.updateMany({
+                await tx.job.update({
                     where: {
-                        id: {
-                            in: expiredJobs.map((obj: ProcessingJob) => obj.id)
-                        }
+                        id: job.id
                     },
                     data: {
                         status: Status.PROCESSING
                     }
                 })
-                console.log(`[CLAIM][${process.env.INSTANCE_NAME}] count=${expiredJobs.length} status=PENDING->PROCESSING`)
-
-                return expiredJobs
+                
+                console.log(`[CLAIM][${process.env.INSTANCE_NAME}] count=${expiredJob.length} status=PENDING->PROCESSING`)
+                return job
             })
         })
     }
@@ -147,16 +145,14 @@ export class JobServices {
         }
     }
 
-    handleExpiredJobs = async() => {
+    handleExpiredJob = async() => {
         while(true) {
             try {
-                const expiredJobs = await this.scanExpiredJobs()
+                const expiredJob = await this.scanexpiredJob()
 
                 // scan per 1 second if having pending jobs, 5 seconds else
-                if(expiredJobs.length > 0) {
-                    for(const j of expiredJobs) {
-                        await this.processJob(j)
-                    }
+                if(expiredJob !== null) {
+                     await this.processJob(expiredJob)
                     await sleep(1000)
                 } else {
                     await sleep(5000)
