@@ -41,13 +41,13 @@ describe('Test', () => {
         })
 
         // call scan * 10 and ensure that only one can claim the job
-        const scanResult = await Promise.all(Array.from({ length: 10 }, () => jobServices.scanExpiredJobs()))
+        const scanResult = await Promise.all(Array.from({ length: 10 }, () => jobServices.scanExpiredJob()))
 
         let success = 0, failed = 0
         for(let scannedJobs of scanResult) {
-            if(scannedJobs.length === 1) {
+            if(scannedJobs !== null) {
                 success ++
-            } else if(scannedJobs.length === 0) {
+            } else {
                 failed ++
             }
         }
