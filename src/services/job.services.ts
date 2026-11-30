@@ -1,12 +1,10 @@
 import { Status } from "../generated/prisma/enums.js";
-import type { Job as JobObj } from "../generated/prisma/client.js";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import crypto from 'crypto'
 import { context } from "../lib/loggerContext.js";
 import { sleep } from "../lib/sleep.js";
+import type { CreateJobInput, ProcessingJob } from "../types/job.js";
 
-interface CreateJobInput extends Pick<JobObj, 'run_at'> {}
-interface ProcessingJob extends Pick<JobObj, 'id' | 'status' | 'retry_count'> {}
 
 export class JobServices {
     constructor(private readonly db: PrismaClient) {}
@@ -50,7 +48,7 @@ export class JobServices {
                         status: Status.PROCESSING
                     }
                 })
-                
+
                 console.log(`[CLAIM][${process.env.INSTANCE_NAME}] count=${expiredJob.length} status=PENDING->PROCESSING`)
                 return job
             })
@@ -99,14 +97,19 @@ export class JobServices {
         })
     }
 
+    executeJob = async() => {
+        // 50 percent chance of completion/failure
+        const int = crypto.randomInt(99)
+        let isCompleted = false
+        int < 50 ? isCompleted = true : isCompleted = false
+        
+        return isCompleted
+    }
+
     processJob = async(job: ProcessingJob) => {
         try {
-            // 50 percent chance of completion/failure
-            const int = crypto.randomInt(99)
-            let isCompleted = false
+            const isCompleted = await this.executeJob()
             const currentRetryCount = job.retry_count
-            int < 50 ? isCompleted = true : isCompleted = false
-
             await context.run({ action: 'PROC' }, async() => {
                 return await this.db.$transaction(async(tx) => {
                     const newObj = await tx.job.update({
