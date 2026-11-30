@@ -1,7 +1,7 @@
 import test, { before, beforeEach, describe, after } from "node:test"
 import assert from "node:assert"
 import { prisma } from "../src/lib/prisma.js"
-import { JobServices } from "../src/services/job.services.js"
+import { JobServices } from "../src/services/jobServices.js"
 import { context } from "../src/lib/loggerContext.js"
 
 const jobServices = new JobServices(prisma)

@@ -1,6 +1,6 @@
 import express from 'express'
 import 'dotenv/config'
-import { JobServices } from './services/job.services.js'
+import { JobServices } from './services/jobServices.js'
 import { jobRoutes } from './routes/modules/job.js'
 import { prisma } from './lib/prisma.js'
 import type { Request, Response, NextFunction } from 'express'

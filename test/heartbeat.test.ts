@@ -1,7 +1,7 @@
 import test, { after, before, beforeEach, describe } from "node:test"
 import assert from "node:assert/strict"
 import { prisma } from "../src/lib/prisma.js"
-import { JobServices } from "../src/services/job.services.js"
+import { JobServices } from "../src/services/jobServices.js"
 import { Heartbeat } from "../src/services/heartbeat.js"
 import { Status } from "../src/generated/prisma/enums.js"
 import type { ProcessingJob } from "../src/types/job.js"
