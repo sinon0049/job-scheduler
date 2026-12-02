@@ -1,5 +1,6 @@
 import test, { after, before, beforeEach, describe } from "node:test"
 import assert from "node:assert/strict"
+import crypto from "crypto"
 import { prisma } from "../src/lib/prisma.js"
 import { JobServices } from "../src/services/jobServices.js"
 import { Heartbeat } from "../src/services/heartbeat.js"
@@ -197,5 +198,97 @@ describe("Heartbeat and job version", () => {
         assert.equal(finalJob.version, 7)
         assert.equal(traces.length, 1)
         assert.equal(traces[0]?.isSuccess, true)
+    })
+
+    test("executeJob waits for its randomized delay before returning", async (t) => {
+        const randomCalls: number[][] = []
+        t.mock.method(crypto, "randomInt", (min: number, max?: number) => {
+            randomCalls.push(max === undefined ? [min] : [min, max])
+            return max === undefined ? 0 : min
+        })
+        t.mock.timers.enable({ apis: ["setTimeout"] })
+
+        const services = new JobServices(prisma)
+        let settled = false
+        const resultPromise = services.executeJob().then((result) => {
+            settled = true
+            return result
+        })
+
+        t.mock.timers.tick(4_999)
+        assert.equal(settled, false)
+
+        t.mock.timers.tick(1)
+        assert.equal(await resultPromise, true)
+        assert.deepEqual(randomCalls, [[5_000, 40_000], [100]])
+    })
+
+    test("processJob leaves the job processing when the simulated crash threshold is hit", async (t) => {
+        t.mock.method(crypto, "randomInt", () => 19)
+
+        const storedJob = await prisma.job.create({
+            data: {
+                run_at: new Date(),
+                status: Status.PROCESSING,
+                version: 8
+            }
+        })
+        const claimedJob: ProcessingJob = {
+            id: storedJob.id,
+            status: storedJob.status,
+            retry_count: storedJob.retry_count,
+            version: storedJob.version
+        }
+        const services = new JobServices(prisma)
+        let executionCount = 0
+        services.executeJob = async () => {
+            executionCount += 1
+            return true
+        }
+
+        await services.processJob(claimedJob)
+
+        const finalJob = await prisma.job.findUniqueOrThrow({ where: { id: storedJob.id } })
+        const traceCount = await prisma.jobTrace.count({ where: { jobId: storedJob.id } })
+
+        assert.equal(executionCount, 0)
+        assert.equal(finalJob.status, Status.PROCESSING)
+        assert.equal(finalJob.retry_count, 0)
+        assert.equal(finalJob.version, 8)
+        assert.equal(traceCount, 0)
+    })
+
+    test("processJob continues when crash random value reaches the threshold", async (t) => {
+        t.mock.method(crypto, "randomInt", () => 20)
+
+        const storedJob = await prisma.job.create({
+            data: {
+                run_at: new Date(),
+                status: Status.PROCESSING,
+                version: 9
+            }
+        })
+        const claimedJob: ProcessingJob = {
+            id: storedJob.id,
+            status: storedJob.status,
+            retry_count: storedJob.retry_count,
+            version: storedJob.version
+        }
+        const services = new JobServices(prisma)
+        let executionCount = 0
+        services.executeJob = async () => {
+            executionCount += 1
+            return true
+        }
+
+        await services.processJob(claimedJob)
+
+        const finalJob = await prisma.job.findUniqueOrThrow({ where: { id: storedJob.id } })
+        const traceCount = await prisma.jobTrace.count({ where: { jobId: storedJob.id } })
+
+        assert.equal(executionCount, 1)
+        assert.equal(finalJob.status, Status.COMPLETED)
+        assert.equal(finalJob.version, 9)
+        assert.equal(traceCount, 1)
     })
 })
