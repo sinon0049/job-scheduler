@@ -24,7 +24,7 @@ export class JobServices {
                 // claim pending job and prevent multiple instances from claiming same job
                 const expiredJob = await tx.$queryRaw<ProcessingJob[]>`
                     SELECT "id", "status", "retry_count", "version" FROM "Job" 
-                    WHERE "run_at" < NOW()
+                    WHERE "run_at" < (NOW() AT TIME ZONE 'UTC')
                     AND "retry_count" < 3
                     AND "status" = 'PENDING'
                     LIMIT 1
@@ -80,7 +80,7 @@ export class JobServices {
             const count = await this.db.$executeRaw`
                 WITH "stuck_jobs" AS (
                     SELECT "id" FROM "Job"
-                    WHERE "updated_at" < NOW() - INTERVAL '10 minutes'
+                    WHERE "updated_at" < (NOW() AT TIME ZONE 'UTC') - INTERVAL '30 seconds'
                     AND "status" = 'PROCESSING'
                     FOR UPDATE SKIP LOCKED
                     LIMIT 20
@@ -103,8 +103,10 @@ export class JobServices {
     }
 
     executeJob = async() => {
+        const waitTime = crypto.randomInt(5000, 40000)
+        await sleep(waitTime)
         // 50 percent chance of completion/failure
-        const int = crypto.randomInt(99)
+        const int = crypto.randomInt(100)
         let isCompleted = false
         int < 50 ? isCompleted = true : isCompleted = false
         
@@ -122,6 +124,14 @@ export class JobServices {
                 console.log(`JobId ${job.id} lease lost.`)
                 return
             }
+
+            const crashRate = crypto.randomInt(100)
+            if(crashRate < 20) {
+                console.log('stop')
+                heartbeat.stop()
+                return
+            }
+
             const isCompleted = await this.executeJob()
             if(heartbeat.isLost) {
                 console.log(`JobId ${job.id} lease lost.`)
