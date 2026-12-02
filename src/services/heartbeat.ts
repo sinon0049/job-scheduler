@@ -21,7 +21,7 @@ export class Heartbeat {
         try {
             const { job, db } = this
             const { id } = job
-
+            
             const count = await db.job.updateMany({
                 where: {
                     id,
@@ -36,7 +36,10 @@ export class Heartbeat {
             if(count.count === 0) {
                 this.stop()
                 this.isLost = true
+                return
             }
+
+            console.log(`[HEARTBEAT][${process.env.INSTANCE_NAME}] id=${job.id}`)
 
             if(!this.isStopped) {
                 this.scheduleNext()
