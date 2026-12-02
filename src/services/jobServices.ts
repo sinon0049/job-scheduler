@@ -1,12 +1,11 @@
 import { Status } from "../generated/prisma/enums.js";
-import type { Job as JobObj } from "../generated/prisma/client.js";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import crypto from 'crypto'
 import { context } from "../lib/loggerContext.js";
 import { sleep } from "../lib/sleep.js";
+import type { CreateJobInput, ProcessingJob } from "../types/job.js";
+import { Heartbeat } from "./heartbeat.js";
 
-interface CreateJobInput extends Pick<JobObj, 'run_at'> {}
-interface ProcessingJob extends Pick<JobObj, 'id' | 'status' | 'retry_count'> {}
 
 export class JobServices {
     constructor(private readonly db: PrismaClient) {}
@@ -19,43 +18,52 @@ export class JobServices {
         })
     }
 
-    scanExpiredJobs = async() => {
+    scanExpiredJob = async() => {
         return await context.run({ action: 'SCAN' }, async() => {
-            return await this.db.$transaction(async (tx) => {
+            const claimedJob =  await this.db.$transaction(async (tx) => {
                 // claim pending job and prevent multiple instances from claiming same job
-                const expiredJobs = await tx.$queryRaw<ProcessingJob[]>`
-                    SELECT "id", "status", "retry_count" FROM "Job" 
-                    WHERE "run_at" < NOW()
+                const expiredJob = await tx.$queryRaw<ProcessingJob[]>`
+                    SELECT "id", "status", "retry_count", "version" FROM "Job" 
+                    WHERE "run_at" < (NOW() AT TIME ZONE 'UTC')
                     AND "retry_count" < 3
                     AND "status" = 'PENDING'
-                    LIMIT 20
+                    LIMIT 1
                     FOR UPDATE SKIP LOCKED
                 `
-
-                console.log(`[SCAN][${process.env.INSTANCE_NAME}] found=${expiredJobs.length} ${process.env.LOG_LEVEL === 'debug' ? `id=[${expiredJobs.map((j) => j.id).join(', ')}]` : ''}`)
-                if(!expiredJobs.length) return []
+              
+                if(expiredJob[0] === undefined) return null
                 
-
                 const store = context.getStore()
+                const job = expiredJob[0]
                 if(store) {
                     store.action = 'CLAIM'
                 }
 
                 // change the claimed jobs to PROCESSING
-                await tx.job.updateMany({
+                const newVersionJob: ProcessingJob = await tx.job.update({
                     where: {
-                        id: {
-                            in: expiredJobs.map((obj: ProcessingJob) => obj.id)
-                        }
+                        id: job.id
                     },
                     data: {
-                        status: Status.PROCESSING
+                        status: Status.PROCESSING,
+                        version: job.version + 1
+                    },
+                    select: {
+                        id: true,
+                        retry_count: true,
+                        status: true,
+                        version: true
                     }
                 })
-                console.log(`[CLAIM][${process.env.INSTANCE_NAME}] count=${expiredJobs.length} status=PENDING->PROCESSING`)
 
-                return expiredJobs
+                return newVersionJob
             })
+            
+            if(claimedJob !== null) {
+                console.log(`[CLAIM][${process.env.INSTANCE_NAME}] id=${claimedJob.id} version=${claimedJob.version} status=PENDING->PROCESSING`)
+            }
+            
+            return claimedJob
         })
     }
 
@@ -76,10 +84,10 @@ export class JobServices {
             // claim stuck jobs and recover them to pending
             // or fail if retry_count >= 3
             // and prevent multiple instances from claiming same job
-            const count = await this.db.$executeRaw`
+            const recoveredJobs: ProcessingJob[] = await this.db.$queryRaw`
                 WITH "stuck_jobs" AS (
                     SELECT "id" FROM "Job"
-                    WHERE "updated_at" < NOW() - INTERVAL '10 minutes'
+                    WHERE "updated_at" < (NOW() AT TIME ZONE 'UTC') - INTERVAL '30 seconds'
                     AND "status" = 'PROCESSING'
                     FOR UPDATE SKIP LOCKED
                     LIMIT 20
@@ -94,26 +102,63 @@ export class JobServices {
                 WHERE "id" IN (
                     SELECT "id" FROM "stuck_jobs"
                 )
+                RETURNING "id", "status", "retry_count", "version"
             `
 
-            if(count > 0) console.log(`[RECOVER][${process.env.INSTANCE_NAME}] count=${count}`)
-            return count
+            if(recoveredJobs.length > 0) {
+                for(const job of recoveredJobs) {
+                    console.log(`[RECOVER][${process.env.INSTANCE_NAME}] id=${job.id} status=PROCESSING->${job.status}`)
+                }
+            }
+
+            return recoveredJobs.length
         })
     }
 
+    executeJob = async() => {
+        const waitTime = crypto.randomInt(5000, 40000)
+        await sleep(waitTime)
+        // 50 percent chance of completion/failure
+        const int = crypto.randomInt(100)
+        let isCompleted = false
+        int < 50 ? isCompleted = true : isCompleted = false
+        
+        return isCompleted
+    }
+
     processJob = async(job: ProcessingJob) => {
+        const heartbeat = new Heartbeat(job, this.db)
+
         try {
-            // 50 percent chance of completion/failure
-            const int = crypto.randomInt(99)
-            let isCompleted = false
+            await heartbeat.start()
+
+            if(heartbeat.isLost) {
+                console.log(`JobId ${job.id} lease lost.`)
+                return
+            }
+
+            const crashRate = crypto.randomInt(100)
+            if(crashRate < 20) {
+                console.log(`[CRASH_SIMULATION][${process.env.INSTANCE_NAME}] id=${job.id}`)
+                heartbeat.stop()
+                return
+            }
+
+            const isCompleted = await this.executeJob()
+            if(heartbeat.isLost) {
+                console.log(`JobId ${job.id} lease lost.`)
+                return
+            }
+
             const currentRetryCount = job.retry_count
-            int < 50 ? isCompleted = true : isCompleted = false
 
             await context.run({ action: 'PROC' }, async() => {
-                return await this.db.$transaction(async(tx) => {
+                const finishedJob = await this.db.$transaction(async(tx) => {
                     const newObj = await tx.job.update({
                         where: {
-                            id: job.id
+                            id: job.id,
+                            version: job.version,
+                            status: Status.PROCESSING
                         },
                         data: {
                             retry_count: {
@@ -122,8 +167,6 @@ export class JobServices {
                             status: isCompleted ? Status.COMPLETED : (currentRetryCount + 1 >= 3 ? Status.FAILED : Status.PENDING)
                         }
                     })
-
-                    console.log(`[PROC][${process.env.INSTANCE_NAME}] id=${job.id} ${isCompleted ? 'completed' : 'failed'} status=PROCESSING->${newObj.status}`)
 
                     const store = context.getStore()
                     if(store) {
@@ -139,24 +182,26 @@ export class JobServices {
                         }
                     })
 
-                    console.log(`[TRACE][${process.env.INSTANCE_NAME}] id=${job.id} ${isCompleted ? 'completed' : 'failed'}`)
+                    return newObj
                 })
+
+                console.log(`[PROC][${process.env.INSTANCE_NAME}] id=${job.id} ${isCompleted ? 'completed' : 'failed'} status=PROCESSING->${finishedJob.status}`)
             })
         } catch (error) {
             console.log(`JobId ${job.id} failed, error: ${error}`)
+        } finally {
+            heartbeat.stop()
         }
     }
 
-    handleExpiredJobs = async() => {
+    handleExpiredJob = async() => {
         while(true) {
             try {
-                const expiredJobs = await this.scanExpiredJobs()
+                const expiredJob = await this.scanExpiredJob()
 
                 // scan per 1 second if having pending jobs, 5 seconds else
-                if(expiredJobs.length > 0) {
-                    for(const j of expiredJobs) {
-                        await this.processJob(j)
-                    }
+                if(expiredJob !== null) {
+                     await this.processJob(expiredJob)
                     await sleep(1000)
                 } else {
                     await sleep(5000)

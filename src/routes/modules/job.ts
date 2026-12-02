@@ -1,5 +1,5 @@
 import express from 'express'
-import { JobServices } from '../../services/job.services.js'
+import { JobServices } from '../../services/jobServices.js'
 const router = express.Router()
 
 export const jobRoutes = (jobServices: JobServices) => {
