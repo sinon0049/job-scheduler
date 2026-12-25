@@ -3,6 +3,8 @@ x-common: &app-common
     dockerfile: Dockerfile.dev
   env_file: 
     - .env.docker
+  stop_signal: SIGTERM
+  stop_grace_period: 60s
 services:
   app-1:
     <<: *app-common
