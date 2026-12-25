@@ -5,6 +5,7 @@ import { context } from "../lib/loggerContext.js";
 import { sleep } from "../lib/sleep.js";
 import type { CreateJobInput, ProcessingJob } from "../types/job.js";
 import { Heartbeat } from "./heartbeat.js";
+import { currentWorkStatus } from "../lib/shutdown.js";
 
 
 export class JobServices {
@@ -68,13 +69,18 @@ export class JobServices {
     }
 
     recoverStuckJobs = async() => {
-        while(true) {
+        while(!currentWorkStatus.isShuttingDown) {
             try {
+                currentWorkStatus.count ++
                 await this.recoverStuckJobsOnce()
             } catch (error) {
                 console.log(`Recover stuck job failed, error: ${error}`)
             } finally {
                 await sleep(5000)
+                currentWorkStatus.count --
+                if(currentWorkStatus.count === 0 && currentWorkStatus.resolveIdle !== null) {
+                    currentWorkStatus.resolveIdle()
+                }
             }
         }
     }
@@ -195,8 +201,9 @@ export class JobServices {
     }
 
     handleExpiredJob = async() => {
-        while(true) {
+        while(!currentWorkStatus.isShuttingDown) {
             try {
+                currentWorkStatus.count ++
                 const expiredJob = await this.scanExpiredJob()
 
                 // scan per 1 second if having pending jobs, 5 seconds else
@@ -208,6 +215,11 @@ export class JobServices {
                 }
             } catch (error) {
                 console.log(`Handle job failed, error: ${error}`)
+            } finally {
+                currentWorkStatus.count --
+                if(currentWorkStatus.count === 0 && currentWorkStatus.resolveIdle !== null) {
+                    currentWorkStatus.resolveIdle()
+                }
             }
         }  
     }

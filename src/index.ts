@@ -4,6 +4,7 @@ import { JobServices } from './services/jobServices.js'
 import { jobRoutes } from './routes/modules/job.js'
 import { prisma } from './lib/prisma.js'
 import type { Request, Response, NextFunction } from 'express'
+import { shutdown } from './lib/shutdown.js'
 
 const PORT = process.env.PORT || 3000
 const app = express()
@@ -15,8 +16,11 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
     res.status(err.statusCode).json(err)
 })
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
     console.log('listening')
     jobServices.handleExpiredJob()
     jobServices.recoverStuckJobs()
 })
+
+process.on('SIGINT', () => shutdown(server))
+process.on('SIGTERM', () => shutdown(server))
