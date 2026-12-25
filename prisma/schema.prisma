@@ -18,6 +18,7 @@ model Job {
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
   run_at DateTime
+  version Int @default(0)
   status Status @default(PENDING)
   retry_count Int @default(0)
   JobTrace JobTrace[]
